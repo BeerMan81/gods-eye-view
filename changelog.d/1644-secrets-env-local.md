@@ -9,4 +9,6 @@
   retired username/password, and the Pinokio template gains the same two
   sections (BeerMan81, #1644). Repeated key assignments in an existing
   `.env` now keep the latest nonblank value active after migration, preserving
-  the earlier value as a comment.
+  the earlier value as a comment. Under `dev-fresh.sh`, Provider Settings now
+  also shows Gemini, Mapillary, Liveuamap and World News API keys exported in
+  the shell as managed outside the panel.

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { makeFixtureRoot } from './fixtureRoot.mjs';
 import { readDotenvValue } from '../../scripts/read-dotenv-value.mjs';
+import { knownKeySetupEnvVars } from '../keySetupCore.mjs';
 
 test('dotenv reader preserves values without executing shell metacharacters', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gev-dotenv-'));
@@ -241,4 +242,28 @@ bashTest('the external-keys provenance block survives set -u keyless and joins n
     env: { PATH: process.env.PATH, FIRMS_MAP_KEY: 'x', TOMTOM_API_KEY: 'y' },
   });
   assert.equal(keyed.stdout, 'FIRMS_MAP_KEY,TOMTOM_API_KEY');
+});
+
+// Provider Settings shows a key exported in the shell as managed outside the
+// panel only if dev-fresh.sh recorded it, so the launcher's list has to cover
+// every key the panel offers, including ones added later.
+bashTest('dev-fresh records every Provider Settings key exported by the shell', async () => {
+  const script = await fs.readFile(new URL('../../scripts/dev-fresh.sh', import.meta.url), 'utf8');
+  const start = script.indexOf('KEY_SETUP_EXTERNAL_KEYS=()');
+  const csvAt = script.indexOf('KEY_SETUP_EXTERNAL_KEYS_CSV=');
+  const block = script.slice(start, script.indexOf('\n', csvAt));
+  const offered = [...knownKeySetupEnvVars()];
+  const exported = Object.fromEntries(offered.map((name) => [name, 'exported-in-the-shell']));
+  const { stdout } = await promisify(execFile)(
+    'bash',
+    ['-c', `set -u\n${block}\nprintf '%s' "$KEY_SETUP_EXTERNAL_KEYS_CSV"`],
+    { env: { PATH: process.env.PATH, ...exported } },
+  );
+  const recorded = new Set(stdout.split(',').filter(Boolean));
+  assert.deepEqual(
+    offered.filter((name) => !recorded.has(name)),
+    [],
+    'Provider Settings keys that dev-fresh.sh does not record when the shell exports them',
+  );
+  assert.deepEqual([...recorded].sort(), [...offered].sort());
 });
