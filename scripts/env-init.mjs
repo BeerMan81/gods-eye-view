@@ -14,13 +14,27 @@
  * value (rules: planSecretMigration() in src/secretEnv.mjs). Never prints a
  * value — only names. Keys are written to .env.local BEFORE they leave .env;
  * an existing file is rewritten in place (its owner, mode and any ACL stay)
- * with an owner-only recovery copy beside it until the write lands. Running it
- * again changes nothing.
+ * with an owner-only recovery copy beside it until the write lands. A new
+ * .env.local and that recovery copy are restricted to the user while still
+ * empty, with the hardener Provider Settings uses (an owner-only ACL on
+ * Windows, where a file mode does nothing); if that fails, nothing is written.
+ * Running it again changes nothing.
  */
-import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { projectRoot } from './project-root.mjs';
+import { hardenCredentialFile } from '../server/standalone/key-setup-hardening.mjs';
 import {
   SECRETS_FILE,
   SETTINGS_FILE,
@@ -34,24 +48,59 @@ function list(names) {
   return names.length ? names.join(', ') : '(none)';
 }
 
-/** Create a file that must not exist yet; secrets owner-only. */
+/** Create a file that must not exist yet (the settings file). */
 function createFile(filepath, text, mode) {
   writeFileSync(filepath, text, { flag: 'wx', mode });
 }
 
 /**
- * Rewrite an existing file in place — same inode, so its owner, mode and any
- * ACL stay — with an owner-only copy of the new text beside it until the
- * write has landed.
+ * Create a file that must not exist yet and will hold keys: created empty,
+ * restricted to the user, and only then written. Removed again if it can't
+ * be restricted, so no key is ever on disk unprotected.
  */
-function rewriteFile(filepath, text) {
+function createPrivateFile(filepath, text, harden) {
+  const fd = openSync(filepath, 'wx', 0o600);
+  let written = false;
+  try {
+    if (!harden(filepath)) {
+      const error = new Error(`could not restrict ${path.basename(filepath)} to your account`);
+      error.code = 'GEV_HARDEN_FAILED';
+      throw error;
+    }
+    const buffer = Buffer.from(text, 'utf8');
+    let offset = 0;
+    while (offset < buffer.length) {
+      offset += writeSync(fd, buffer, offset, buffer.length - offset);
+    }
+    fsyncSync(fd);
+    written = true;
+  } finally {
+    closeSync(fd);
+    if (!written) rmSync(filepath, { force: true });
+  }
+}
+
+/**
+ * Rewrite an existing file in place — same inode, so its owner, mode and any
+ * ACL stay — with a copy of the new text beside it until the write has
+ * landed. For the keys file (`harden` given) that copy is restricted to the
+ * user before it holds anything.
+ */
+function rewriteFile(filepath, text, harden = null) {
   const recovery = `${filepath}.env-init-tmp`;
-  writeFileSync(recovery, text, { mode: 0o600 });
+  rmSync(recovery, { force: true });
+  if (harden) createPrivateFile(recovery, text, harden);
+  else writeFileSync(recovery, text, { mode: 0o600 });
   writeFileSync(filepath, text);
   unlinkSync(recovery);
 }
 
-export function runEnvInit({ root, argv = [], log = console.log } = {}) {
+export function runEnvInit({
+  root,
+  argv = [],
+  log = console.log,
+  harden = hardenCredentialFile,
+} = {}) {
   const dryRun = argv.includes('--dry-run') || argv.includes('-n');
   const unknown = argv.filter((arg) => !['--dry-run', '-n'].includes(arg));
   if (unknown.length) {
@@ -105,9 +154,15 @@ export function runEnvInit({ root, argv = [], log = console.log } = {}) {
     log('dry run: nothing written.');
     return 0;
   }
-  // 1. Keys land in .env.local first.
-  if (!localExists) createFile(at(SECRETS_FILE), plan.local, 0o600);
-  else if (plan.localChanged) rewriteFile(at(SECRETS_FILE), plan.local);
+  // 1. Keys land in .env.local first, in a file restricted to the user.
+  try {
+    if (!localExists) createPrivateFile(at(SECRETS_FILE), plan.local, harden);
+    else if (plan.localChanged) rewriteFile(at(SECRETS_FILE), plan.local, harden);
+  } catch (error) {
+    if (error?.code !== 'GEV_HARDEN_FAILED') throw error;
+    log(`env:init: could not restrict ${SECRETS_FILE} to your account; nothing was written.`);
+    return 1;
+  }
   // 2. Only then do they leave .env.
   if (!envExists) createFile(at(SETTINGS_FILE), files.settings, 0o644);
   else if (plan.changed) {
