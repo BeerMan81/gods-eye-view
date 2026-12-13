@@ -257,15 +257,22 @@ test('init writes nothing when the keys file cannot be restricted', (t) => {
   assert.deepEqual(readdirSync(box.root).filter((name) => name.endsWith('.env-init-tmp')), []);
 });
 
-// The real thing on Windows: a hardened file has its inherited permissions
-// removed, which an unhardened file never does, wherever it is created.
+// The real thing on Windows. The sandbox folder is first opened to every local
+// user (an inheritable read grant), so a file env:init failed to restrict would
+// carry that grant; a temp folder alone is often private already, and an
+// unrestricted file there would pass.
 test('on Windows, init leaves .env.local with no inherited or broad permissions', {
   skip: process.platform !== 'win32',
 }, (t) => {
   const box = sandbox(t);
-  assert.equal(box.run(), 0);
   const icacls = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe');
-  const acl = execFileSync(icacls, [box.at(SECRETS_FILE)], { encoding: 'utf8' });
+  const aclOf = (name) => execFileSync(icacls, [box.at(name)], { encoding: 'utf8' });
+  execFileSync(icacls, [box.root, '/grant', '*S-1-5-32-545:(OI)(CI)(RX)'], { encoding: 'utf8' });
+  box.write('control.txt', '');
+  const control = aclOf('control.txt');
+  assert.match(control, /BUILTIN\\Users:\(I\)/i, `setup: a plain file here must inherit the Users grant\n${control}`);
+  assert.equal(box.run(), 0);
+  const acl = aclOf(SECRETS_FILE);
   assert.doesNotMatch(acl, /\(I\)/, acl);
   assert.doesNotMatch(acl, /Everyone|BUILTIN\\Users|Authenticated Users/i, acl);
 });
