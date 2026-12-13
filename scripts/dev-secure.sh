@@ -9,6 +9,19 @@ PORT="${PORT:-4173}"
 # Local-only by default; set HOST=0.0.0.0 explicitly to expose on the LAN.
 HOST="${HOST:-localhost}"
 
+# Keys live in .env.local, settings in .env. Vite loads both for the dev
+# server, but this launcher needs some values before Vite starts, and what it
+# passes on wins over the files, so it reads the same dotenv ladder (without
+# executing it as shell code) wherever the shell and Keychain have nothing.
+read_dotenv_value() {
+  local variable_name="$1"
+  if ! command -v node >/dev/null 2>&1; then
+    echo "warning: node not found; cannot parse dotenv files" >&2
+    return
+  fi
+  node "$SOURCE_ROOT/scripts/read-dotenv-value.mjs" "${variable_name}"
+}
+
 GOOGLE_MAPS_API_KEY_ENV="${GOOGLE_MAPS_API_KEY:-}"
 GOOGLE_MAPS_API_KEY_KEYCHAIN=""
 GOOGLE_MAPS_API_KEY_SOURCE=""
@@ -28,11 +41,12 @@ elif [[ -n "${GOOGLE_MAPS_API_KEY_ENV}" ]]; then
   GOOGLE_MAPS_API_KEY="${GOOGLE_MAPS_API_KEY_ENV}"
   GOOGLE_MAPS_API_KEY_SOURCE="env"
 else
-  GOOGLE_MAPS_API_KEY=""
+  GOOGLE_MAPS_API_KEY="$(read_dotenv_value "GOOGLE_MAPS_API_KEY")"
+  GOOGLE_MAPS_API_KEY_SOURCE="dotenv"
 fi
 if [[ -z "${GOOGLE_MAPS_API_KEY}" ]]; then
   echo "error: Google Maps API key missing."
-  echo "set GOOGLE_MAPS_API_KEY in env, or add Keychain item: service=google-maps-api account=api-key"
+  echo "set GOOGLE_MAPS_API_KEY in .env.local or the environment, or add Keychain item: service=google-maps-api account=api-key"
   exit 1
 fi
 
@@ -69,8 +83,9 @@ load_opensky_oauth_from_file() {
 }
 
 resolve_opensky_credentials() {
+  OPENSKY_AUTH_MODE="${OPENSKY_AUTH_MODE:-$(read_dotenv_value "OPENSKY_AUTH_MODE")}"
   OPENSKY_AUTH_MODE="$(printf '%s' "${OPENSKY_AUTH_MODE:-oauth}" | tr '[:upper:]' '[:lower:]')"
-  OPENSKY_CREDENTIALS_FILE="${OPENSKY_CREDENTIALS_FILE:-}"
+  OPENSKY_CREDENTIALS_FILE="${OPENSKY_CREDENTIALS_FILE:-$(read_dotenv_value "OPENSKY_CREDENTIALS_FILE")}"
   case "${OPENSKY_AUTH_MODE}" in
     basic|oauth|auto|anon) ;;
     *)
@@ -79,8 +94,8 @@ resolve_opensky_credentials() {
       ;;
   esac
 
-  OPENSKY_CLIENT_ID="${OPENSKY_CLIENT_ID:-}"
-  OPENSKY_CLIENT_SECRET="${OPENSKY_CLIENT_SECRET:-}"
+  OPENSKY_CLIENT_ID="${OPENSKY_CLIENT_ID:-$(read_dotenv_value "OPENSKY_CLIENT_ID")}"
+  OPENSKY_CLIENT_SECRET="${OPENSKY_CLIENT_SECRET:-$(read_dotenv_value "OPENSKY_CLIENT_SECRET")}"
 
   if [[ "${OPENSKY_AUTH_MODE}" == "oauth" || "${OPENSKY_AUTH_MODE}" == "auto" ]] && [[ -n "${OPENSKY_CREDENTIALS_FILE}" ]]; then
     load_opensky_oauth_from_file "${OPENSKY_CREDENTIALS_FILE}"

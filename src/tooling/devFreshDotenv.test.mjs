@@ -432,3 +432,42 @@ require('node:fs').writeFileSync(process.env.LAUNCH_TEST_CAPTURE, JSON.stringify
   }
   assert.deepEqual(missed, [], 'Keychain entries the doctor accepts but dev-fresh.sh does not read');
 });
+
+// dev-secure.sh reads the Google key and the OpenSky settings and credentials
+// itself before Vite starts, so it must look in .env.local and .env as
+// dev-fresh does: with no Keychain (Linux) and nothing exported it refused to
+// start, and the values it passed on (empty ones too) hid the dotenv ones.
+bashTest('dev-secure takes its keys and OpenSky settings from .env.local and .env', async () => {
+  const root = await makeLauncherRoot('dev-secure.sh');
+  try {
+    await fs.writeFile(path.join(root, '.env'), 'OPENSKY_AUTH_MODE=auto\n');
+    await fs.writeFile(path.join(root, '.env.local'), [
+      'GOOGLE_MAPS_API_KEY=google-from-dotenv',
+      'OPENSKY_CLIENT_ID=client-id-from-dotenv',
+      'OPENSKY_CLIENT_SECRET=client-secret-from-dotenv',
+      '',
+    ].join('\n'));
+    await fs.writeFile(path.join(root, 'bin', 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
+    await fs.writeFile(path.join(root, 'bin', 'npm'), `#!/usr/bin/env node
+require('node:fs').writeFileSync(process.env.LAUNCH_TEST_CAPTURE, JSON.stringify(process.env));
+`, { mode: 0o755 });
+    const capture = path.join(root, 'capture.json');
+    await promisify(execFile)('bash', [path.join(root, 'scripts', 'dev-secure.sh')], {
+      cwd: os.tmpdir(),
+      env: {
+        PATH: `${path.join(root, 'bin')}${path.delimiter}${process.env.PATH}`,
+        LAUNCH_TEST_CAPTURE: capture,
+        // Exported empty in the shell: must not hide the .env.local value.
+        OPENSKY_CLIENT_SECRET: '',
+      },
+      timeout: 30_000,
+    });
+    const env = JSON.parse(await fs.readFile(capture, 'utf8'));
+    assert.equal(env.GOOGLE_MAPS_API_KEY, 'google-from-dotenv');
+    assert.equal(env.OPENSKY_AUTH_MODE, 'auto');
+    assert.equal(env.OPENSKY_CLIENT_ID, 'client-id-from-dotenv');
+    assert.equal(env.OPENSKY_CLIENT_SECRET, 'client-secret-from-dotenv');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
