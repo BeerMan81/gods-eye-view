@@ -3,8 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
-import { fileURLToPath } from 'node:url';
-import { projectRoot } from './project-root.mjs';
+import { isMainModule, projectRoot } from './project-root.mjs';
 import { selectMapStartupRoute } from '../src/mapStartup.js';
 import { KEY_SETUP_KEYS } from '../src/keySetupCore.mjs';
 import { SECRET_ENV_NAMES, SECRETS_FILE, SETTINGS_FILE, planSecretMigration } from '../src/secretEnv.mjs';
@@ -358,8 +357,7 @@ export function formatSetupReport(report, { readyMessage } = {}) {
   return lines.join('\n');
 }
 
-const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
-if (invokedPath === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   const report = inspectSetup();
   if (process.argv.includes('--json')) console.log(JSON.stringify(report, null, 2));
   else console.log(formatSetupReport(report));

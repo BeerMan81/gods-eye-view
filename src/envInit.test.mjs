@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   chmodSync,
   copyFileSync,
+  mkdirSync,
+  symlinkSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -12,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runEnvInit } from '../scripts/env-init.mjs';
@@ -275,4 +277,31 @@ test('on Windows, init leaves .env.local with no inherited or broad permissions'
   const acl = aclOf(SECRETS_FILE);
   assert.doesNotMatch(acl, /\(I\)/, acl);
   assert.doesNotMatch(acl, /Everyone|BUILTIN\\Users|Authenticated Users/i, acl);
+});
+
+// A checkout reached through a symlink (a junction on Windows) names the script
+// by a path other than its real one; both CLIs must still run, not exit 0
+// having done nothing.
+test('env:init, the setup doctor and the dotenv reader run when started through a linked folder', (t) => {
+  const box = sandbox(t);
+  const links = mkdtempSync(path.join(tmpdir(), 'gev-linked-scripts-'));
+  t.after(() => rmSync(links, { recursive: true, force: true }));
+  const scripts = path.join(links, 'scripts');
+  symlinkSync(fileURLToPath(new URL('../scripts', import.meta.url)), scripts, process.platform === 'win32' ? 'junction' : 'dir');
+  try {
+    // Output, not the exit code: the doctor exits 1 here (no node_modules in the box).
+    const run = (script, ...args) =>
+      spawnSync(process.execPath, [path.join(scripts, script), ...args], {
+        encoding: 'utf8',
+        env: { ...process.env, GEV_PROJECT_ROOT: box.root },
+      }).stdout;
+    assert.match(run('env-init.mjs', '--dry-run'), /would create \.env\.local/);
+    assert.match(run('setup-doctor.mjs', '--json'), /"credentials"/);
+    // The launchers read keys through it (dev-fresh.sh, dev-secure.sh).
+    box.write(SECRETS_FILE, 'OPENAI_API_KEY=fixture-linked\n');
+    assert.equal(run('read-dotenv-value.mjs', 'OPENAI_API_KEY', box.root), 'fixture-linked');
+  } finally {
+    // Remove the link itself first, so no cleanup can walk into the real scripts folder.
+    rmSync(scripts, { force: true });
+  }
 });

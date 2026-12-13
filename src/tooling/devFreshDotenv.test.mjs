@@ -113,7 +113,7 @@ async function makeLauncherRoot(script) {
   try {
     await fs.mkdir(path.join(root, 'bin'));
     await fs.mkdir(path.join(root, 'scripts'));
-    for (const name of [script, 'read-dotenv-value.mjs']) {
+    for (const name of [script, 'read-dotenv-value.mjs', 'project-root.mjs']) {
       await fs.copyFile(new URL(`../../scripts/${name}`, import.meta.url), path.join(root, 'scripts', name));
     }
     for (const [from, to] of [

@@ -32,8 +32,7 @@ import {
   writeSync,
 } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { projectRoot } from './project-root.mjs';
+import { isMainModule, projectRoot } from './project-root.mjs';
 import { hardenCredentialFile } from '../server/standalone/key-setup-hardening.mjs';
 import {
   SECRETS_FILE,
@@ -175,8 +174,7 @@ export function runEnvInit({
   return 0;
 }
 
-const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
-if (invokedPath === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   process.exitCode = runEnvInit({
     root: projectRoot(import.meta.url),
     argv: process.argv.slice(2),

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 import { loadEnv } from 'vite';
+import { isMainModule } from './project-root.mjs';
 
 /**
  * Read one dotenv key with Vite's parser; no file content is executed.
@@ -50,7 +50,6 @@ export function readDotenvFiles(rootDir = process.cwd(), mode = 'development') {
   return values;
 }
 
-const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
-if (invokedPath === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   process.stdout.write(readDotenvValue(process.argv[2], process.argv[3] || process.cwd()));
 }
