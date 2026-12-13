@@ -858,34 +858,49 @@ export function createQueries({
      * letting detection's non-solve frames refresh only active/fading handles
      * instead of scanning thousands of rows.
      */
-    getDetectableObjectById(icao24) {
+    getDetectableObjectById(icao24, pass) {
       const icons = flightState._icons;
       if (!icons || !icons.show || !icao24) return null;
-      const viewer = flightState._viewer;
-      const cam = viewer ? findCamera(viewer) : null;
-      const camPose = cam?.pose?.() ?? null;
-      const camPos = camPose?.position ?? cam?.position ?? null;
-      const vpHeight = viewer
-        ? Number(rendererOf(viewer)?.canvas?.clientHeight) || 0
-        : 0;
-      const holder = (flightState._viewScratch ??= { view: null });
-      holder.view = null;
+      // The camera is read once per detection pass (`pass`, a number the
+      // pass gives every lookup it makes), not once per aircraft: it does not
+      // move within a pass, and each read builds a pose (and a horizon) of
+      // its own.
+      const seen = (flightState._passView ??= {
+        pass: Number.NaN,
+        camPose: null,
+        camPos: null,
+        vpHeight: 0,
+        occluder: null,
+        holder: { view: null },
+      });
+      if (!Number.isInteger(pass) || seen.pass !== pass) {
+        const viewer = flightState._viewer;
+        const cam = viewer ? findCamera(viewer) : null;
+        seen.camPose = cam?.pose?.() ?? null;
+        seen.camPos = seen.camPose?.position ?? cam?.position ?? null;
+        seen.vpHeight = viewer
+          ? Number(rendererOf(viewer)?.canvas?.clientHeight) || 0
+          : 0;
+        seen.occluder = parts.icons._occluder();
+        seen.holder.view = null;
+        seen.pass = Number.isInteger(pass) ? pass : Number.NaN;
+      }
       return this._buildDetectableFlight(
         icao24,
         icons,
-        parts.icons._occluder(),
+        seen.occluder,
         parts.icons._displayMs(),
-        camPos,
-        camPose,
-        vpHeight,
-        holder,
+        seen.camPos,
+        seen.camPose,
+        seen.vpHeight,
+        seen.holder,
       );
     },
 
     /** Return the currently tracked aircraft's detectable object if visible. */
-    getTrackedDetectableObject() {
+    getTrackedDetectableObject(pass) {
       const tracked = flightState._trackedIcao;
-      return tracked ? this.getDetectableObjectById(tracked) : null;
+      return tracked ? this.getDetectableObjectById(tracked, pass) : null;
     },
 
     getDetectableObjects(options = {}) {
@@ -1601,6 +1616,8 @@ export function createQueries({
         source: flightState.feed._lastSource,
         coverage: flightState.feed._lastCoverage,
         loadedCountArea: flightState.feed._loadedCountArea,
+        // The world's count when the snapshot covers it, before filters.
+        worldwideCount: flightState.feed._worldwideCount ?? null,
         // Following the world clock, the snapshot's age is told from its time.
         ...(followsClock(flightState) && { atMs: flightState.now() }),
       };

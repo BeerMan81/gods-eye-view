@@ -37,6 +37,7 @@ import {
   SKY_PLATE_SCALE,
 } from '../overlays/worldOverlayTokens.js';
 import { skyBackdropFactor } from './iconOrientation.js';
+import { openingPlaying, subscribeOpeningState } from '../app/openingState.js';
 import { paintDetectionCallout } from '../overlays/worldOverlayDraw.js';
 import {
   allocateLayerQuotasInto,
@@ -104,6 +105,7 @@ import {
   warpScenePixel,
 } from '../styles/sensorWarp.js';
 import { toLonLatH } from '../geo/ellipsoid.js';
+import { hypot2, Rect } from '../geo/vector.js';
 import { inputFor } from '../input/dispatcher.js';
 import {
   registerClickClaim,
@@ -581,7 +583,7 @@ function _recordAirScreen(sx, sy, r) {
   const rIdx = _airRectCount++;
   let rect = _airRectPool[rIdx];
   if (!rect) {
-    rect = { x: 0, y: 0, w: 0, h: 0 };
+    rect = new Rect();
     _airRectPool[rIdx] = rect;
   }
   rect.x = sx - r;
@@ -846,6 +848,12 @@ function _useOcclusionProbe(viewer) {
 const _surfaceSuppressedKeys = new Set();
 /** The paint's candidates, refilled by `_collectDetectableObjects`. */
 const _collected = [];
+/**
+ * The detection pass, counted: handed to every `getDetectableObjectById` and
+ * `getTrackedDetectableObject` a pass makes, so a layer reads the camera once
+ * per pass rather than once per object (the camera does not move within one).
+ */
+let _detectionPass = 0;
 let _collectedAllGlyphs = false;
 // Rows are contiguous by layer. Keep one end index per nonempty layer so
 // non-solve paints can refresh visible handles without another catalog scan.
@@ -954,6 +962,7 @@ let _sweepNextInLayer = new Int32Array(256);
 let _boxLayerHead = new Int32Array(16);
 let _rankListStamp = 0;
 let _unsubscribeSpotlight = null;
+let _unsubscribeOpening = null;
 let _spotlightChanged = false;
 const _sweepColor = [];
 const _sweepSourceId = [];
@@ -1583,7 +1592,7 @@ export function initDetection(viewer, layers, onModeChange, runNavigation) {
   _clearBoxStates();
   _hostLane = registerWorldOverlayPaintLane('detection', _paintDetectionLane, {
     id: 'detection',
-    active: _mode !== MODE_OFF && !_suspended,
+    active: _lanesWanted(),
     target: 'detection',
     shouldPaint: _shouldPaintDetectionLane,
   });
@@ -1596,7 +1605,7 @@ export function initDetection(viewer, layers, onModeChange, runNavigation) {
     _paintSurfaceBracketLane,
     {
       id: 'detection-surface-brackets',
-      active: _mode !== MODE_OFF && !_suspended,
+      active: _lanesWanted(),
       target: 'shared',
     },
   );
@@ -1610,7 +1619,7 @@ export function initDetection(viewer, layers, onModeChange, runNavigation) {
     _paintCalloutLane,
     {
       id: 'detection-callouts',
-      active: _mode !== MODE_OFF && !_suspended,
+      active: _lanesWanted(),
       target: 'shared',
     },
   );
@@ -1643,6 +1652,17 @@ export function initDetection(viewer, layers, onModeChange, runNavigation) {
     _labelSolveDirty = true;
     _hostLane?.requestPaint();
     governorRequestRender('detection-spotlight');
+  });
+
+  // Detection sits out the opening as it does a suspension (_lanesWanted).
+  _unsubscribeOpening?.();
+  _unsubscribeOpening = subscribeOpeningState((active) => {
+    _syncSurfaceVisibility();
+    _setLanesActive(_lanesWanted());
+    if (active) return;
+    _labelSolveDirty = true;
+    _hostLane?.requestPaint();
+    governorRequestRender('detection-opening-ended');
   });
 
   setProtectedBracketLookup(lookupDetectionBracketForEntity);
@@ -1702,11 +1722,11 @@ function _makeDetectionLayerEntry(mod, explicitId, record) {
     getDetectableObjects: (opts) => mod.getDetectableObjects(opts),
     getDetectableObjectById:
       typeof mod.getDetectableObjectById === 'function'
-        ? (id) => mod.getDetectableObjectById(id)
+        ? (id, pass) => mod.getDetectableObjectById(id, pass)
         : undefined,
     getTrackedDetectableObject:
       typeof mod.getTrackedDetectableObject === 'function'
-        ? () => mod.getTrackedDetectableObject()
+        ? (pass) => mod.getTrackedDetectableObject(pass)
         : undefined,
   };
 }
@@ -1966,6 +1986,8 @@ export function destroyDetection() {
     _unsubscribeSpotlight();
     _unsubscribeSpotlight = null;
   }
+  _unsubscribeOpening?.();
+  _unsubscribeOpening = null;
   if (_cockpitModeListener && typeof window !== 'undefined') {
     window.removeEventListener(
       'gev:cockpit-mode-changed',
@@ -2146,7 +2168,18 @@ export function resumeDetection() {
   _suspended = false;
   _suspendReason = '';
   _syncSurfaceVisibility();
-  _setLanesActive(_mode !== MODE_OFF);
+  _setLanesActive(_lanesWanted());
+}
+
+/**
+ * Whether detection's lanes should paint: a mode is on, nothing suspended it,
+ * and no opening plays. The opening flies in from far out; callouts solved and
+ * painted for contacts racing across its frames would cost those frames time
+ * while nobody can read them, so detection sits it out as it does a suspension
+ * and paints on the frame after it ends (the subscription in initDetection).
+ */
+function _lanesWanted() {
+  return _mode !== MODE_OFF && !_suspended && !openingPlaying();
 }
 
 /**
@@ -2373,7 +2406,7 @@ function _syncSurfaceVisibility() {
   governorRequestRender('detection-visibility');
   if (!_hostSurface) return;
   _hostSurface.style.display = _mode === MODE_OFF ? 'none' : 'block';
-  _hostSurface.style.opacity = _suspended ? '0' : '1';
+  _hostSurface.style.opacity = _suspended || openingPlaying() ? '0' : '1';
 }
 
 /**
@@ -2428,7 +2461,7 @@ function _applyModeState() {
   } else {
     _enableTime = _nowMs(); // restart the subtle fade-in on (re)activation
     _syncSurfaceVisibility();
-    _setLanesActive(!_suspended);
+    _setLanesActive(_lanesWanted());
     _labelSolveDirty = true;
   }
 
@@ -2562,7 +2595,7 @@ function _paintDetectionLane(frame) {
   // idle. See `detectionRenderDemand.js`.
   if (
     detectionNeedsFollowUpFrame({
-      active: _mode !== MODE_OFF && !_suspended,
+      active: _lanesWanted(),
       // The frame's OWN timestamp, not a fresh sample — re-reading the clock here
       // is what dropped the terminal frame of a fade (paint at 219 ms, policy at
       // 220 ms, and the settled alpha never painted).
@@ -2594,10 +2627,13 @@ const _nonSolveSeenIds = new Set();
  * of scanning 4,000–50,000 rows on every 60 fps non-solve frame.
  */
 function _collectNonSolveDetectableObjects(renderIdentities) {
+  _detectionPass += 1;
   _collectedAllGlyphs = false;
   const label = MODE_LABELS[_mode];
+  // Filled in place and cut to `count` on return: emptying it first
+  // (`length = 0`) drops its storage, and refilling grows it again each frame.
   const objects = _collected;
-  objects.length = 0;
+  let count = 0;
   _cappedQuery.mode = label;
   _uncappedQuery.mode = label;
 
@@ -2611,25 +2647,29 @@ function _collectNonSolveDetectableObjects(renderIdentities) {
       layerId !== 'satellites' &&
       typeof layer.getDetectableObjectById === 'function'
     ) {
-      _nonSolveSeenIds.clear();
+      // clear() allocates a new table even when the set is empty.
+      if (_nonSolveSeenIds.size > 0) _nonSolveSeenIds.clear();
       try {
         if (typeof layer.getTrackedDetectableObject === 'function') {
-          const tracked = layer.getTrackedDetectableObject();
+          const tracked = layer.getTrackedDetectableObject(_detectionPass);
           if (tracked && tracked.sourceId != null) {
             tracked._layerId = layerId;
             _nonSolveSeenIds.add(tracked.sourceId);
-            objects.push(tracked);
+            objects[count++] = tracked;
           }
         }
         const bySource = _boxStatesByLayer.get(layerId);
         if (bySource) {
           for (const sourceId of bySource.keys()) {
             if (_nonSolveSeenIds.has(sourceId)) continue;
-            const item = layer.getDetectableObjectById(sourceId);
+            const item = layer.getDetectableObjectById(
+              sourceId,
+              _detectionPass,
+            );
             if (item) {
               item._layerId = layerId;
               _nonSolveSeenIds.add(sourceId);
-              objects.push(item);
+              objects[count++] = item;
             }
           }
         }
@@ -2637,11 +2677,14 @@ function _collectNonSolveDetectableObjects(renderIdentities) {
         if (renderSet) {
           for (const sourceId of renderSet) {
             if (_nonSolveSeenIds.has(sourceId)) continue;
-            const item = layer.getDetectableObjectById(sourceId);
+            const item = layer.getDetectableObjectById(
+              sourceId,
+              _detectionPass,
+            );
             if (item) {
               item._layerId = layerId;
               _nonSolveSeenIds.add(sourceId);
-              objects.push(item);
+              objects[count++] = item;
             }
           }
         }
@@ -2659,13 +2702,14 @@ function _collectNonSolveDetectableObjects(renderIdentities) {
         for (let j = 0; j < items.length; j++) {
           const item = items[j];
           item._layerId = layerId;
-          objects.push(item);
+          objects[count++] = item;
         }
       }
     } catch {
       // layer skipped
     }
   }
+  objects.length = count;
   return objects;
 }
 
@@ -2675,8 +2719,10 @@ function _collectDetectableObjects(allGlyphs = false) {
   // One array and one options object per cap, reused for each collection. The
   // layers hand back their own kept objects, so a paint's collection makes no
   // garbage of its own.
+  // Filled in place and cut to `count` on return: emptying it first
+  // (`length = 0`) drops its storage, and refilling grows it again each frame.
   const objects = _collected;
-  objects.length = 0;
+  let count = 0;
   _cappedQuery.mode = label;
   _uncappedQuery.mode = label;
 
@@ -2687,7 +2733,7 @@ function _collectDetectableObjects(allGlyphs = false) {
     const layer = _layers[i];
     if (layer._record && layer._record.enabled === false) continue;
     if (typeof layer.getDetectableObjects !== 'function') continue;
-    const start = objects.length;
+    const start = count;
     try {
       const items = layer.getDetectableObjects(
         allGlyphs
@@ -2711,21 +2757,22 @@ function _collectDetectableObjects(allGlyphs = false) {
               item.tier?.startsWith('transit_'))
           )
             _hasMovingGlyphs = true;
-          objects.push(item);
+          objects[count++] = item;
         }
       }
     } catch {
       // A layer can be unavailable during teardown.
     }
-    if (allGlyphs && objects.length > start) {
+    if (allGlyphs && count > start) {
       const range = (_collectedRanges[rangeCount] ??= {});
       rangeCount++;
       range.layer = layer;
-      range.end = objects.length;
+      range.end = count;
     }
   }
 
   _collectedRanges.length = rangeCount;
+  objects.length = count;
   return objects;
 }
 
@@ -3290,7 +3337,7 @@ function _projectMonitorMaskQuad(frame) {
       const y0 = _maskUnwarpedY[i];
       const x1 = _maskUnwarpedX[next];
       const y1 = _maskUnwarpedY[next];
-      const edgePx = Math.hypot(x1 - x0, y1 - y0);
+      const edgePx = hypot2(x1 - x0, y1 - y0);
       const steps = Math.max(1, Math.min(16, Math.ceil(edgePx / 32)));
       for (let s = 0; s < steps && outCount < 256; s++) {
         const t = s / steps;
@@ -3635,7 +3682,7 @@ function _updateCameraMotion(frame, now, altitude, width, height) {
     const r = Math.sqrt(
       _prevCamX * _prevCamX + _prevCamY * _prevCamY + _prevCamZ * _prevCamZ,
     );
-    const maxPanPx = Math.hypot(width, height) * 2;
+    const maxPanPx = hypot2(width, height) * 2;
     const minVisX = -width * 0.25;
     const maxVisX = width * 1.25;
     const minVisY = -height * 0.25;
@@ -3769,7 +3816,7 @@ function _updateCameraMotion(frame, now, altitude, width, height) {
             );
             if (periphPx > panPx) {
               panPx = periphPx;
-              if (Math.hypot(dx, dy) <= 0.5) {
+              if (hypot2(dx, dy) <= 0.5) {
                 dx = pdx;
                 dy = pdy;
               }
@@ -4921,6 +4968,7 @@ function _materializeCandidate(
  * text at every altitude, and ambient brackets above Regional.
  */
 function _drawOverlay(frame) {
+  _detectionPass += 1;
   _releaseBandMap(_ambientSurfaceBracketPaths);
   _releaseBandMap(_ambientBracketPaths);
   _releaseBandMap(_ambientOrbitalPaths);
@@ -6932,7 +6980,7 @@ function _drawOverlay(frame) {
           (_isTracked(obj) || nearViewport(obj.position, viewProjection))
         ) {
           try {
-            obj = layer.getDetectableObjectById(sourceId);
+            obj = layer.getDetectableObjectById(sourceId, _detectionPass);
           } catch {
             continue;
           }

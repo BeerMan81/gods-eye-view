@@ -22,6 +22,7 @@ import {
   utmScene,
 } from './testDoubles.mjs';
 import { fromArrayBuffer } from 'geotiff';
+import { turns, until } from '../../testSupport/until.mjs';
 
 const GRANULE = {
   id: 'S2B_39RWJ_20261201_0_L2A',
@@ -356,19 +357,30 @@ test('one qualifying preview starts the bands without waiting for a stalled neig
   const { centre } = toneHandler({ ...desert.tiffs, ...coast.tiffs }, (url) =>
     url.includes('desert') ? 60 : stalled,
   );
-  const late = new Promise((resolve) => setTimeout(resolve, 1_000, 'late'));
+  // Drawn before the next turn of the event loop: nothing waits on the stall.
+  const late = new Promise((resolve) => setImmediate(resolve, 'late'));
   assert.deepEqual(
     await Promise.race([centre([coast.granule, desert.granule]), late]),
     KNEED,
   );
 });
 
-test('a preview that never answers is given up and the day stays on the TCI', async () => {
+test('a preview that never answers is given up and the day stays on the TCI', async (t) => {
+  // The preview deadline runs out only when the test moves the clock.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { granule, tiffs } = brightScene('doha');
-  const { centre } = toneHandler(tiffs, () => new Promise(() => {}), {
+  const { centre, previews } = toneHandler(tiffs, () => new Promise(() => {}), {
     previewDeadlineMs: 20,
   });
-  assert.deepEqual(await centre([granule]), [10, 20, 30, 255]);
+  let drawn = null;
+  const pending = centre([granule]).then((value) => (drawn = value));
+  await until(() => previews.length === 1);
+  t.mock.timers.tick(19);
+  await turns();
+  assert.equal(drawn, null, 'still waiting on the preview');
+  t.mock.timers.tick(1);
+  await pending;
+  assert.deepEqual(drawn, [10, 20, 30, 255]);
 });
 
 test('a cancelled tile does not wait for the previews of its day', async () => {
@@ -381,7 +393,8 @@ test('a cancelled tile does not wait for the previews of its day', async () => {
     scenes: [granule],
   });
   await handler.handle({ id: 7, type: 'cancel' });
-  const late = new Promise((resolve) => setTimeout(resolve, 1_000, 'late'));
+  // Settled before the next turn of the event loop: no preview is waited on.
+  const late = new Promise((resolve) => setImmediate(resolve, 'late'));
   assert.notEqual(await Promise.race([tile, late]), 'late');
   assert.equal(posts.find((p) => p.message.id === 7)?.message.ok, false);
 });
@@ -550,7 +563,9 @@ test('cancel aborts a running request', async () => {
   const gate = new Promise((resolve) => (release = resolve));
   const image = await tiff.getImage(0);
   const read = image.readRasters.bind(image);
+  let reading = false;
   image.readRasters = async (options) => {
+    reading = true;
     await gate;
     return read(options);
   };
@@ -563,7 +578,7 @@ test('cancel aborts a running request', async () => {
     tile: tileAt(LON, LAT, 14),
     scenes: [granule],
   });
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await until(() => reading);
   await handler.handle({ id: 9, type: 'cancel' });
   release();
   await running;
@@ -944,7 +959,8 @@ test('at most 4 previews load at once, and every image is closed after drawing',
     loadPreview: async (url) => {
       active += 1;
       peak = Math.max(peak, active);
-      await new Promise((resolve) => setTimeout(resolve, 2));
+      // Held for a turn of the event loop, so the loads overlap.
+      await new Promise((resolve) => setImmediate(resolve));
       active -= 1;
       return { url, close: () => closed.push(url) };
     },
@@ -989,8 +1005,10 @@ test('images are closed when drawing fails or the request is cancelled', async (
   const closed2 = [];
   let release;
   const gate = new Promise((resolve) => (release = resolve));
+  let loading = false;
   const cancelled = createCogHandler({
     loadPreview: async (url) => {
+      loading = true;
       await gate;
       return { url, close: () => closed2.push(url) };
     },
@@ -1004,7 +1022,7 @@ test('images are closed when drawing fails or the request is cancelled', async (
     size: 64,
     scenes: [previewScene('b', '2026-12-01T09:00:00Z')],
   });
-  await new Promise((resolve) => setTimeout(resolve, 1));
+  await until(() => loading);
   await cancelled.handle({ id: 2, type: 'cancel' });
   release();
   await running;
@@ -1303,6 +1321,22 @@ test('a cloud request counts the mask over the box', async () => {
   );
   assert.ok(Math.abs(message.result.snowPct - 25) < 2, message.result.snowPct);
   assert.ok(message.result.validPx > 0);
+});
+
+test('a cloud request returns the mask its figure counts', async () => {
+  const url = 'https://example.test/m/SCL.tif';
+  const { tiff, granule } = sclScene(url);
+  const { handler, posts } = cloudHandler({ [url]: tiff });
+  await handler.handle({ id: 1, type: 'cloud', box: SITE, scenes: [granule] });
+  const { result } = posts.at(-1);
+  const { cols, rows, cloud } = result.mask;
+  assert.equal(cloud.length, cols * rows);
+  // Cloud fills the north-west quarter: the first cell, never the last.
+  assert.equal(cloud[0], 1);
+  assert.equal(cloud[cols * rows - 1], 0);
+  assert.equal(cloud[cols - 1], 0, 'north-east is vegetation');
+  const cells = cloud.reduce((sum, value) => sum + value, 0);
+  assert.equal(result.cloudPct, (cells / result.validPx) * 100);
 });
 
 test('a cloud request is cached by scene and box', async () => {
