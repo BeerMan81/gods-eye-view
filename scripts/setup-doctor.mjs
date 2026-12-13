@@ -17,6 +17,7 @@ export const CREDENTIALS = Object.freeze([
   { name: 'GOOGLE_MAPS_SERVER_API_KEY', label: 'Google Places / Street View server', keychain: [] },
   { name: 'CESIUM_ION_TOKEN', label: 'Cesium ion', keychain: [['cesium-ion', 'token']] },
   { name: 'OPENAI_API_KEY', label: 'OpenAI voice', keychain: [['openai-api', 'api-key']] },
+  { name: 'GEMINI_API_KEY', label: 'Gemini Live voice', keychain: [] },
   { name: 'AISSTREAM_API_KEY', label: 'AISStream vessels', keychain: [['aisstream-api', 'api-key']] },
   { name: 'FIRMS_MAP_KEY', label: 'NASA FIRMS fires', keychain: [['firms-map', 'map-key']] },
   { name: 'TOMTOM_API_KEY', label: 'TomTom traffic', keychain: [['tomtom-api', 'api-key']] },
@@ -35,6 +36,9 @@ export const CREDENTIALS = Object.freeze([
     )),
   },
   { name: 'LL2_API_TOKEN', label: 'Launch Library 2', keychain: [] },
+  { name: 'OPENAQ_API_KEY', label: 'OpenAQ air quality', keychain: [] },
+  { name: 'LIVEUAMAP_API_KEY', label: 'Liveuamap conflict points', keychain: [] },
+  { name: 'WORLDNEWSAPI_KEY', label: 'World News API', keychain: [] },
   { name: 'MAPILLARY_CLIENT_TOKEN', label: 'Mapillary street level', keychain: [['mapillary', 'client-token'], ['mapillary', 'token']] },
 ]);
 
@@ -301,7 +305,7 @@ export function formatSetupReport(report, { readyMessage } = {}) {
     'Configured providers:',
     ...CREDENTIALS.map((spec) => {
       const state = report.credentials[spec.name];
-      return state.configured
+      return state?.configured
         ? `  [OK] ${spec.label} (${state.source})`
         : `  [--] ${spec.label}`;
     }),

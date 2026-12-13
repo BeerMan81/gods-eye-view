@@ -18,6 +18,7 @@ import {
   resolveOpenSkyCredentialsFile,
   resolveCredential,
 } from '../../scripts/setup-doctor.mjs';
+import { knownKeySetupEnvVars } from '../keySetupCore.mjs';
 
 const credential = (name) => CREDENTIALS.find((spec) => spec.name === name);
 
@@ -491,6 +492,36 @@ test('doctor lists secrets still in .env by name and warns without values', () =
     assert.doesNotMatch(warned, /sk-in-settings|tt-old/);
     assert.doesNotMatch(formatSetupReport({ ...base, secretsInSettings: [] }), /still holds secrets/);
     assert.doesNotMatch(formatSetupReport(base), /still holds secrets/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The doctor names the file each key came from; it has to know every key
+// Provider Settings offers to do that.
+test('the doctor reports every key Provider Settings offers, naming .env.local as its source', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'gev-doctor-panel-keys-'));
+  try {
+    const offered = [...knownKeySetupEnvVars()];
+    writeFileSync(path.join(root, '.env.local'), offered.map((name) => `${name}=fixture-value\n`).join(''));
+    const specs = new Map(CREDENTIALS.map((spec) => [spec.name, spec]));
+    assert.deepEqual(offered.filter((name) => !specs.has(name)), [], 'Provider Settings keys the doctor does not report');
+    const credentials = Object.fromEntries(CREDENTIALS.map((spec) => [
+      spec.name,
+      resolveCredential(spec, { includeKeychain: false, environment: {}, rootDir: root }),
+    ]));
+    for (const name of offered) assert.deepEqual(credentials[name], { configured: true, source: '.env.local' }, name);
+    const report = formatSetupReport({
+      ready: true,
+      node: { version: '24.14.0', level: 'ok', summary: 'supported' },
+      npm: { available: true, version: '11.0.0' },
+      dependenciesInstalled: true,
+      credentials,
+      capabilities: {},
+    });
+    for (const name of offered) {
+      assert.ok(report.includes(`[OK] ${specs.get(name).label} (.env.local)`), name);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
