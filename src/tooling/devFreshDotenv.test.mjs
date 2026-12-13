@@ -10,6 +10,7 @@ import { makeFixtureRoot } from './fixtureRoot.mjs';
 import { readDotenvValue } from '../../scripts/read-dotenv-value.mjs';
 import { KEY_SETUP_KEYS, knownKeySetupEnvVars } from '../keySetupCore.mjs';
 import { CREDENTIALS } from '../../scripts/setup-doctor.mjs';
+import { SECRET_ENV_NAMES } from '../secretEnv.mjs';
 
 test('dotenv reader preserves values without executing shell metacharacters', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gev-dotenv-'));
@@ -355,14 +356,16 @@ const { pathToFileURL } = require('node:url');
 // entries have no row and cannot be saved from it).
 bashTest('Provider Settings, started by dev-fresh, tells shell-exported keys from .env.local ones', async () => {
   const offered = [...knownKeySetupEnvVars()];
-  const values = Object.fromEntries(offered.map((name) => [name, `fixture-${name.toLowerCase()}`]));
-  const dotenvLocal = offered.map((name) => `${name}=${values[name]}\n`).join('');
+  // Every secret is in .env.local; the panel's rows cover the registry's keys.
+  const secrets = [...SECRET_ENV_NAMES];
+  const values = Object.fromEntries(secrets.map((name) => [name, `fixture-${name.toLowerCase()}`]));
+  const dotenvLocal = secrets.map((name) => `${name}=${values[name]}\n`).join('');
   const shown = KEY_SETUP_KEYS.filter((entry) => !entry.hidden).flatMap((entry) => entry.envVars).sort();
   const covered = (keys) => keys.flatMap((key) => key.envVars).sort();
   const entriesNot = (keys, managed) =>
     keys.filter((key) => key.managed !== managed).map((key) => `${key.id} (${key.envVars.join(', ')}): ${key.managed}`);
 
-  const missing = (filled) => offered.filter((name) => !filled.includes(name));
+  const missing = (filled) => secrets.filter((name) => !filled.includes(name));
 
   const exported = await providerStatusUnderDevFresh({ exported: values, dotenvLocal, names: offered });
   assert.deepEqual(covered(exported.keys), shown);
@@ -372,10 +375,10 @@ bashTest('Provider Settings, started by dev-fresh, tells shell-exported keys fro
   assert.deepEqual(covered(fileOnly.keys), shown);
   assert.deepEqual(entriesNot(fileOnly.keys, 'file'), [], 'only in .env.local');
 
-  // An empty export in the shell must not hide the .env.local value, for
-  // hidden entries too (they have no row, so check the server's environment).
-  const blank = Object.fromEntries(offered.map((name) => [name, '']));
-  const emptyExport = await providerStatusUnderDevFresh({ exported: blank, dotenvLocal, names: offered });
+  // An empty export in the shell must not hide the .env.local value, for any
+  // secret, including ones with no row (so check the server's environment).
+  const blank = Object.fromEntries(secrets.map((name) => [name, '']));
+  const emptyExport = await providerStatusUnderDevFresh({ exported: blank, dotenvLocal, names: secrets });
   assert.deepEqual(missing(emptyExport.filled), [], 'exported empty in the shell, value in .env.local');
   assert.deepEqual(covered(emptyExport.keys), shown);
   assert.deepEqual(entriesNot(emptyExport.keys, 'file'), [], 'exported empty in the shell, value in .env.local');
