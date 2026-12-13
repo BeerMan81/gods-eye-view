@@ -173,10 +173,12 @@ npm run dev
 ```
 
 `env:init` never replaces a file. Keys go in `.env.local`, settings in
-`.env`; both are gitignored. Upgrading with keys still in `.env`? The same
-command moves each key line into its placeholder in `.env.local` and takes
-it out of `.env`, printing names only (`npm run env:init -- --dry-run`
-previews).
+`.env`; both are gitignored, and `env:init` creates `.env.local` readable
+only by you (`0600` on macOS and Linux, an owner-only ACL on Windows).
+Upgrading with keys still in `.env`? The same command moves each key line
+into its placeholder in `.env.local` and takes it out of `.env`, printing
+names only (`npm run env:init -- --dry-run` previews). On Windows the
+commands are the same; the `scripts/*.sh` launchers are for macOS and Linux.
 
 Open **`http://localhost:4173`**. Choose **Space Missions**, **Environmental**,
 or **Explore Manually** from the first-run panel.
@@ -328,7 +330,10 @@ reopens the same panel.
 
 - **Where keys land:** Pinokio → the app's ignored `pinokio/ENVIRONMENT`; a
   terminal clone → the repo-root `.env.local`. Either file is made owner-only
-  _before_ a secret is written into it. These are local plaintext files,
+  _before_ a secret is written into it, and Pinokio's Install and Start
+  restrict `pinokio/ENVIRONMENT` again each time, for keys typed in by hand.
+  Under Pinokio that file is the only place keys are read from, not the
+  checkout's `.env` or `.env.local`. These are local plaintext files,
   excluded from Git; the app uses your keys to contact the providers.
 - **Keys you already have stay yours:** values from your shell or the macOS
   Keychain show as _configured externally_ and are read-only to the panel.
