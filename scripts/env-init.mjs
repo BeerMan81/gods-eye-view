@@ -42,6 +42,8 @@ import {
 } from '../src/secretEnv.mjs';
 
 const TEMPLATE_FILE = '.env.example';
+/** Suffix of the copy kept beside a file while it is rewritten. */
+const RECOVERY_SUFFIX = '.env-init-tmp';
 
 function list(names) {
   return names.length ? names.join(', ') : '(none)';
@@ -86,11 +88,18 @@ function createPrivateFile(filepath, text, harden) {
  * user before it holds anything.
  */
 function rewriteFile(filepath, text, harden = null) {
-  const recovery = `${filepath}.env-init-tmp`;
-  rmSync(recovery, { force: true });
+  const recovery = `${filepath}${RECOVERY_SUFFIX}`;
   if (harden) createPrivateFile(recovery, text, harden);
-  else writeFileSync(recovery, text, { mode: 0o600 });
-  writeFileSync(filepath, text);
+  else writeFileSync(recovery, text, { flag: 'wx', mode: 0o600 });
+  try {
+    writeFileSync(filepath, text);
+  } catch (cause) {
+    // The copy beside it is now the only complete text: keep it.
+    const error = new Error(`writing ${path.basename(filepath)} failed`, { cause });
+    error.code = 'GEV_REWRITE_FAILED';
+    error.file = path.basename(filepath);
+    throw error;
+  }
   unlinkSync(recovery);
 }
 
@@ -111,6 +120,18 @@ export function runEnvInit({
   if (!existsSync(at(TEMPLATE_FILE))) {
     log(`env:init: ${TEMPLATE_FILE} not found in ${root}`);
     return 1;
+  }
+  // A copy left by an interrupted rewrite may be the only complete text of
+  // its file; never decide for the user which one is right.
+  for (const name of [SECRETS_FILE, SETTINGS_FILE]) {
+    if (existsSync(at(`${name}${RECOVERY_SUFFIX}`))) {
+      log(
+        `env:init: ${name}${RECOVERY_SUFFIX} is left from an interrupted run and may hold the only ` +
+          `complete copy of ${name}. Compare the two, keep the right one as ${name}, delete ` +
+          `${name}${RECOVERY_SUFFIX}, then run env:init again.`,
+      );
+      return 1;
+    }
   }
   const files = envFilesFromTemplate(readFileSync(at(TEMPLATE_FILE), 'utf8'));
   const localExists = existsSync(at(SECRETS_FILE));
@@ -153,20 +174,36 @@ export function runEnvInit({
     log('dry run: nothing written.');
     return 0;
   }
-  // 1. Keys land in .env.local first, in a file restricted to the user.
   try {
-    if (!localExists) createPrivateFile(at(SECRETS_FILE), plan.local, harden);
-    else if (plan.localChanged) rewriteFile(at(SECRETS_FILE), plan.local, harden);
+    // 1. Keys land in .env.local first, in a file restricted to the user.
+    try {
+      if (!localExists) createPrivateFile(at(SECRETS_FILE), plan.local, harden);
+      else if (plan.localChanged) rewriteFile(at(SECRETS_FILE), plan.local, harden);
+    } catch (error) {
+      if (error?.code !== 'GEV_HARDEN_FAILED') throw error;
+      // No key moves. A missing settings file holds none, so it is still made.
+      if (!envExists) createFile(at(SETTINGS_FILE), files.settings, 0o644);
+      log(
+        `env:init: could not restrict ${SECRETS_FILE} to your account, so no key was written` +
+          (envExists ? '.' : ` (${SETTINGS_FILE} was created).`) +
+          ' A folder that cannot hold owner-only files (a Windows drive under WSL, a FAT or' +
+          ' network drive) causes this; move the checkout to one that can.',
+      );
+      return 1;
+    }
+    // 2. Only then do they leave .env.
+    if (!envExists) createFile(at(SETTINGS_FILE), files.settings, 0o644);
+    else if (plan.changed) {
+      rewriteFile(at(SETTINGS_FILE), plan.env);
+      log(`${SETTINGS_FILE} now holds settings only.`);
+    }
   } catch (error) {
-    if (error?.code !== 'GEV_HARDEN_FAILED') throw error;
-    log(`env:init: could not restrict ${SECRETS_FILE} to your account; nothing was written.`);
+    if (error?.code !== 'GEV_REWRITE_FAILED') throw error;
+    log(
+      `env:init: ${error.message} (${error.cause?.code || 'error'}); the complete new text is in ` +
+        `${error.file}${RECOVERY_SUFFIX}. Check it, rename it to ${error.file}, then run env:init again.`,
+    );
     return 1;
-  }
-  // 2. Only then do they leave .env.
-  if (!envExists) createFile(at(SETTINGS_FILE), files.settings, 0o644);
-  else if (plan.changed) {
-    rewriteFile(at(SETTINGS_FILE), plan.env);
-    log(`${SETTINGS_FILE} now holds settings only.`);
   }
   log(
     `\nPut keys in ${SECRETS_FILE} (SECTION 1) and settings in ${SETTINGS_FILE} (SECTION 2).`,

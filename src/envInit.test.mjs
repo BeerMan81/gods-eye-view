@@ -305,3 +305,40 @@ test('env:init, the setup doctor and the dotenv reader run when started through 
     rmSync(scripts, { force: true });
   }
 });
+
+// A copy left by an interrupted rewrite may be the only complete text, so
+// env:init stops and names it instead of choosing; and if a rewrite fails, it
+// says where the complete text is.
+test('init stops on a copy left by an interrupted run, and names it after a failed write', (t) => {
+  const box = sandbox(t);
+  const env = 'OPENAI_API_KEY=XXXYYY_FAKE\nPORT=4173\n';
+  box.write(SETTINGS_FILE, env);
+  box.write(`${SECRETS_FILE}.env-init-tmp`, 'OPENAI_API_KEY=XXXYYY_ONLY_COPY\n');
+  assert.equal(box.run(), 1);
+  assert.match(box.lines.join('\n'), /\.env\.local\.env-init-tmp is left from an interrupted run/);
+  assert.doesNotMatch(box.lines.join('\n'), /XXXYYY/);
+  assert.equal(existsSync(box.at(SECRETS_FILE)), false);
+  assert.equal(box.read(SETTINGS_FILE), env);
+  assert.equal(box.read(`${SECRETS_FILE}.env-init-tmp`), 'OPENAI_API_KEY=XXXYYY_ONLY_COPY\n');
+
+  const unwritable = posix && process.getuid?.() !== 0;
+  if (!unwritable) return;
+  rmSync(box.at(`${SECRETS_FILE}.env-init-tmp`));
+  box.write(SECRETS_FILE, 'TOMTOM_API_KEY=XXXYYY_KEEP\n');
+  chmodSync(box.at(SECRETS_FILE), 0o400);
+  box.lines.length = 0;
+  assert.equal(runEnvInit({ root: box.root, argv: [], log: (line) => box.lines.push(String(line)), harden: () => true }), 1);
+  assert.match(box.lines.join('\n'), /writing \.env\.local failed .*the complete new text is in \.env\.local\.env-init-tmp/);
+  assert.equal(box.read(SETTINGS_FILE), env);
+  assert.match(box.read(`${SECRETS_FILE}.env-init-tmp`), /OPENAI_API_KEY=XXXYYY_FAKE/);
+});
+
+test('init still creates .env when the keys file cannot be restricted, and says why', (t) => {
+  const box = sandbox(t);
+  const lines = [];
+  assert.equal(runEnvInit({ root: box.root, argv: [], log: (line) => lines.push(String(line)), harden: () => false }), 1);
+  assert.equal(existsSync(box.at(SECRETS_FILE)), false);
+  assert.equal(existsSync(box.at(SETTINGS_FILE)), true);
+  assert.deepEqual(envAssignmentNames(box.read(SETTINGS_FILE)).filter(isSecretEnvName), []);
+  assert.match(lines.join('\n'), /could not restrict \.env\.local .*\(\.env was created\)\. A folder that cannot hold owner-only files/);
+});
