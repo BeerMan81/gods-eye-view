@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
@@ -147,6 +147,22 @@ export function secretsInSettingsFile(rootDir = ROOT) {
 }
 
 /**
+ * The mode of .env.local when other accounts can read it, else null. A file
+ * made by hand keeps the mode it was given; env:init and Provider Settings
+ * create theirs owner-only. POSIX only: on Windows that protection is an ACL,
+ * which a mode can't show.
+ */
+export function secretsFileOpenMode(rootDir = ROOT, platform = process.platform) {
+  if (platform === 'win32') return null;
+  try {
+    const mode = statSync(path.join(rootDir, SECRETS_FILE)).mode & 0o777;
+    return mode & 0o077 ? mode : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Under Pinokio the app's ENVIRONMENT file decides every secret
  * (scripts/pinokio-environment.mjs), so a key kept in this checkout's dotenv
  * files never reaches the app. Names only, never values.
@@ -277,6 +293,7 @@ export function inspectSetup({ includeKeychain = true, authoritativeEnvironment 
     dependenciesInstalled,
     credentials,
     secretsInSettings: secretsInSettingsFile(rootDir),
+    secretsFileOpenMode: authoritativeEnvironment ? null : secretsFileOpenMode(rootDir),
     // Only Pinokio diagnoses with an authoritative environment.
     ...(authoritativeEnvironment ? { pinokioUnusedSecrets: secretsUnusedUnderPinokio(rootDir) } : {}),
     capabilities: buildCapabilitySummary(credentials, {
@@ -349,6 +366,13 @@ export function formatSetupReport(report, { readyMessage } = {}) {
           `       Keys belong in ${SECRETS_FILE}. Move them: npm run env:init`,
         ]
         : []),
+    ...(report.secretsFileOpenMode
+      ? [
+        '',
+        `[WARN] ${SECRETS_FILE} can be read by other accounts on this computer (mode ${report.secretsFileOpenMode.toString(8)})`,
+        `       Restrict it: chmod 600 ${SECRETS_FILE}`,
+      ]
+      : []),
     '',
     report.ready
       ? resolvedReadyMessage

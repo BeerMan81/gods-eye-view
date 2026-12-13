@@ -15,6 +15,7 @@ import {
   readDoctorDotenvValue,
   secretsInSettingsFile,
   secretsUnusedUnderPinokio,
+  secretsFileOpenMode,
   resolveOpenSkyAuthMode,
   resolveOpenSkyCredentialsFile,
   resolveCredential,
@@ -567,6 +568,42 @@ test('under Pinokio the report names keys the checkout dotenv files hold, and no
     assert.doesNotMatch(pinokio, /fixture-/);
     assert.doesNotMatch(formatSetupReport({ ...base, pinokioUnusedSecrets: [] }), /WARN/);
     assert.match(formatSetupReport(base), /Move them: npm run env:init/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// A keys file made by hand (or before env:init) keeps the mode it was given, so
+// the doctor warns when other accounts can read it. POSIX only: on Windows the
+// protection is an ACL, which a mode can't show.
+test('the doctor warns when other accounts can read .env.local (macOS and Linux)', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'gev-doctor-mode-'));
+  try {
+    const file = path.join(root, '.env.local');
+    assert.equal(secretsFileOpenMode(root, 'linux'), null);
+    writeFileSync(file, 'OPENAI_API_KEY=fixture-value\n');
+    chmodSync(file, 0o644);
+    if (process.platform !== 'win32') {
+      assert.equal(secretsFileOpenMode(root, process.platform), 0o644);
+      chmodSync(file, 0o640);
+      assert.equal(secretsFileOpenMode(root, process.platform), 0o640);
+      chmodSync(file, 0o600);
+      assert.equal(secretsFileOpenMode(root, process.platform), null);
+    }
+    assert.equal(secretsFileOpenMode(root, 'win32'), null);
+    const base = {
+      ready: true,
+      node: { version: '24.14.0', level: 'ok', summary: 'supported' },
+      npm: { available: true, version: '11.0.0' },
+      dependenciesInstalled: true,
+      credentials: Object.fromEntries(CREDENTIALS.map((spec) => [spec.name, { configured: false }])),
+      capabilities: {},
+      secretsInSettings: [],
+    };
+    const report = formatSetupReport({ ...base, secretsFileOpenMode: 0o644 });
+    assert.match(report, /\.env\.local can be read by other accounts on this computer \(mode 644\)/);
+    assert.match(report, /chmod 600 \.env\.local/);
+    assert.doesNotMatch(formatSetupReport({ ...base, secretsFileOpenMode: null }), /chmod/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

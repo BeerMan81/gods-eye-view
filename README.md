@@ -206,7 +206,7 @@ docker compose up
 
 Open **`http://localhost:4173`** as above. Everything the app saves stays in the folder you cloned, so `docker compose down` never loses anything:
 
-- `.env.local` - your API keys, whether saved from Provider Settings or typed in by hand
+- `.env.local` - your API keys, whether saved from Provider Settings or typed in by hand (if you create the file yourself, `chmod 600 .env.local` keeps other accounts on the machine out of it)
 - `.env` - your settings
 - `.gev-cache/` - downloaded map and satellite data, so later starts are faster
 - `.gev-logs/` - logs
