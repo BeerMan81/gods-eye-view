@@ -9,6 +9,7 @@ import {
   readPinokioEnvironment,
 } from '../../scripts/pinokio-environment.mjs';
 import { SECRET_ENV_NAMES } from '../secretEnv.mjs';
+import { knownKeySetupEnvVars } from '../keySetupCore.mjs';
 
 function encodeUtf16be(source) {
   const buffer = Buffer.from(source, 'utf16le');
@@ -226,6 +227,32 @@ test('server Google key follows app values, blanks and absence instead of inheri
       applyPinokioEnvironment({ environment, filepath });
       assert.equal(environment.GOOGLE_MAPS_SERVER_API_KEY, expected);
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Under Pinokio, Provider Settings saves and removes keys in pinokio/ENVIRONMENT,
+// so for every key it offers the app file must win over a Pinokio-global value:
+// a value, a blank (a removal) and an absent line alike.
+test('every key Provider Settings writes follows the app file, not Pinokio-global values', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'gev-pinokio-panel-keys-'));
+  try {
+    const filepath = path.join(root, 'ENVIRONMENT');
+    const wrong = [];
+    for (const name of knownKeySetupEnvVars()) {
+      for (const [source, expected] of [
+        [`${name}=app-value\n`, 'app-value'],
+        [`${name}=\n`, ''],
+        ['', ''],
+      ]) {
+        writeFileSync(filepath, source);
+        const environment = { [name]: 'pinokio-global-value' };
+        applyPinokioEnvironment({ environment, filepath });
+        if (environment[name] !== expected) wrong.push(`${name} from ${JSON.stringify(source)}: ${JSON.stringify(environment[name])}`);
+      }
+    }
+    assert.deepEqual(wrong, []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
