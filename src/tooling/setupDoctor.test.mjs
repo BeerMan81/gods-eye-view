@@ -14,11 +14,13 @@ import {
   readDoctorDotenvSource,
   readDoctorDotenvValue,
   secretsInSettingsFile,
+  secretsUnusedUnderPinokio,
   resolveOpenSkyAuthMode,
   resolveOpenSkyCredentialsFile,
   resolveCredential,
 } from '../../scripts/setup-doctor.mjs';
-import { knownKeySetupEnvVars } from '../keySetupCore.mjs';
+import { KEY_SETUP_KEYS, knownKeySetupEnvVars } from '../keySetupCore.mjs';
+import { SECRET_ENV_NAMES } from '../secretEnv.mjs';
 
 const credential = (name) => CREDENTIALS.find((spec) => spec.name === name);
 
@@ -522,6 +524,49 @@ test('the doctor reports every key Provider Settings offers, naming .env.local a
     for (const name of offered) {
       assert.ok(report.includes(`[OK] ${specs.get(name).label} (.env.local)`), name);
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Under Pinokio, keys come only from pinokio/ENVIRONMENT, so the install report
+// names every secret still kept in the checkout's dotenv files (names only):
+// the ones Provider Settings has a row for go there, the rest into
+// pinokio/ENVIRONMENT by hand. env:init would move them to a file Pinokio
+// doesn't read either.
+test('under Pinokio the report names keys the checkout dotenv files hold, and not env:init', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'gev-doctor-pinokio-'));
+  try {
+    writeFileSync(path.join(root, '.env'), 'GITHUB_TOKEN=fixture-in-env\nPORT=4173\n');
+    writeFileSync(path.join(root, '.env.local'), [
+      ...SECRET_ENV_NAMES.filter((name) => name !== 'GITHUB_TOKEN').map((name) => `${name}=fixture-value`),
+      'OPENAI_API_KEY=',
+      '',
+    ].join('\n'));
+    const unused = secretsUnusedUnderPinokio(root);
+    assert.deepEqual(unused, [...SECRET_ENV_NAMES].filter((name) => name !== 'OPENAI_API_KEY'));
+    const base = {
+      ready: true,
+      node: { version: '24.14.0', level: 'ok', summary: 'supported' },
+      npm: { available: true, version: '11.0.0' },
+      dependenciesInstalled: true,
+      credentials: Object.fromEntries(CREDENTIALS.map((spec) => [spec.name, { configured: false }])),
+      capabilities: {},
+      secretsInSettings: ['GITHUB_TOKEN'],
+    };
+    const pinokio = formatSetupReport({ ...base, pinokioUnusedSecrets: unused });
+    const panel = new Set(KEY_SETUP_KEYS.filter((entry) => !entry.hidden).flatMap((entry) => entry.envVars));
+    const line = (prefix) => pinokio.split('\n').map((text) => text.trimStart()).find((text) => text.startsWith(prefix));
+    assert.equal(line('[WARN] Pinokio reads keys only from pinokio/ENVIRONMENT'), `[WARN] Pinokio reads keys only from pinokio/ENVIRONMENT, not from this checkout's .env files, which hold: ${unused.join(', ')}`);
+    assert.equal(line('Add in Provider Settings:'), `Add in Provider Settings: ${unused.filter((name) => panel.has(name)).join(', ')}`);
+    assert.equal(line('Add to pinokio/ENVIRONMENT by hand'), `Add to pinokio/ENVIRONMENT by hand (SECTION 1 has a line for each): ${unused.filter((name) => !panel.has(name)).join(', ')}`);
+    for (const name of ['GITHUB_TOKEN', 'TFL_APP_KEY', 'ONTARIO_511_API_KEY', 'OTTAWA_CAMERA_CERTIFICATE', 'GOOGLE_MAPS_SERVER_API_KEY']) {
+      assert.doesNotMatch(line('Add in Provider Settings:'), new RegExp(`\\b${name}\\b`), name);
+    }
+    assert.doesNotMatch(pinokio, /env:init/);
+    assert.doesNotMatch(pinokio, /fixture-/);
+    assert.doesNotMatch(formatSetupReport({ ...base, pinokioUnusedSecrets: [] }), /WARN/);
+    assert.match(formatSetupReport(base), /Move them: npm run env:init/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

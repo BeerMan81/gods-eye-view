@@ -6,7 +6,8 @@ import { parseEnv } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { projectRoot } from './project-root.mjs';
 import { selectMapStartupRoute } from '../src/mapStartup.js';
-import { SECRETS_FILE, SETTINGS_FILE, planSecretMigration } from '../src/secretEnv.mjs';
+import { KEY_SETUP_KEYS } from '../src/keySetupCore.mjs';
+import { SECRET_ENV_NAMES, SECRETS_FILE, SETTINGS_FILE, planSecretMigration } from '../src/secretEnv.mjs';
 
 const ROOT = projectRoot(import.meta.url);
 const OPENSKY_AUTH_MODE_DEFAULT = 'oauth';
@@ -146,6 +147,15 @@ export function secretsInSettingsFile(rootDir = ROOT) {
   }
 }
 
+/**
+ * Under Pinokio the app's ENVIRONMENT file decides every secret
+ * (scripts/pinokio-environment.mjs), so a key kept in this checkout's dotenv
+ * files never reaches the app. Names only, never values.
+ */
+export function secretsUnusedUnderPinokio(rootDir = ROOT) {
+  return SECRET_ENV_NAMES.filter((name) => isConfiguredValue(readDoctorDotenvSource(name, rootDir).value));
+}
+
 /** Resolve the OpenSky auth mode using the same environment and dotenv precedence as the launcher. */
 export function resolveOpenSkyAuthMode({
   authoritativeEnvironment = false,
@@ -268,6 +278,8 @@ export function inspectSetup({ includeKeychain = true, authoritativeEnvironment 
     dependenciesInstalled,
     credentials,
     secretsInSettings: secretsInSettingsFile(rootDir),
+    // Only Pinokio diagnoses with an authoritative environment.
+    ...(authoritativeEnvironment ? { pinokioUnusedSecrets: secretsUnusedUnderPinokio(rootDir) } : {}),
     capabilities: buildCapabilitySummary(credentials, {
       openSkyAuthMode: resolveOpenSkyAuthMode({ authoritativeEnvironment, rootDir }),
       openSkyCredentialsFile: resolveOpenSkyCredentialsFile({ authoritativeEnvironment, rootDir }),
@@ -279,6 +291,24 @@ function symbol(level) {
   if (level === 'ok') return 'OK';
   if (level === 'warn') return 'WARN';
   return 'ERROR';
+}
+
+// Keys Provider Settings shows a row for; the rest (hand-set secrets, the hidden
+// server key) go into pinokio/ENVIRONMENT by hand, where SECTION 1 lists them.
+const PANEL_KEYS = new Set(KEY_SETUP_KEYS.filter((entry) => !entry.hidden).flatMap((entry) => entry.envVars));
+
+function pinokioUnusedLines(names) {
+  const panel = names.filter((name) => PANEL_KEYS.has(name));
+  const byHand = names.filter((name) => !PANEL_KEYS.has(name));
+  return [
+    '',
+    `[WARN] Pinokio reads keys only from pinokio/ENVIRONMENT, not from this checkout's .env files, which hold: ${names.join(', ')}`,
+    ...(panel.length ? [`       Add in Provider Settings: ${panel.join(', ')}`] : []),
+    ...(byHand.length
+      ? [`       Add to pinokio/ENVIRONMENT by hand (SECTION 1 has a line for each): ${byHand.join(', ')}`]
+      : []),
+    '       Then delete them from those .env files.',
+  ];
 }
 
 export function formatSetupReport(report, { readyMessage } = {}) {
@@ -309,13 +339,17 @@ export function formatSetupReport(report, { readyMessage } = {}) {
         ? `  [OK] ${spec.label} (${state.source})`
         : `  [--] ${spec.label}`;
     }),
-    ...(report.secretsInSettings?.length
-      ? [
-        '',
-        `[WARN] ${SETTINGS_FILE} still holds secrets: ${report.secretsInSettings.join(', ')}`,
-        `       Keys belong in ${SECRETS_FILE}. Move them: npm run env:init`,
-      ]
-      : []),
+    ...(report.pinokioUnusedSecrets
+      ? report.pinokioUnusedSecrets.length
+        ? pinokioUnusedLines(report.pinokioUnusedSecrets)
+        : []
+      : report.secretsInSettings?.length
+        ? [
+          '',
+          `[WARN] ${SETTINGS_FILE} still holds secrets: ${report.secretsInSettings.join(', ')}`,
+          `       Keys belong in ${SECRETS_FILE}. Move them: npm run env:init`,
+        ]
+        : []),
     '',
     report.ready
       ? resolvedReadyMessage
