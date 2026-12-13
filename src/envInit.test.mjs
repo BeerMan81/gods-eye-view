@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runEnvInit } from '../scripts/env-init.mjs';
@@ -209,4 +210,62 @@ test('an unknown option is refused, including the retired --migrate', (t) => {
   assert.equal(box.run('--force'), 64);
   assert.equal(box.run('--migrate'), 64);
   assert.equal(existsSync(box.at(SECRETS_FILE)), false);
+});
+
+// .env.local is restricted to the user while it is still empty, on every
+// platform, with the hardener Provider Settings uses (an owner-only ACL on
+// Windows, where the 0600 open mode does nothing). The recovery copy that holds
+// every key during a rewrite gets the same treatment.
+test('init restricts the keys file, and its recovery copy, before any key is written', (t) => {
+  const box = sandbox(t);
+  box.write(SETTINGS_FILE, 'OPENAI_API_KEY=XXXYYY_FAKE\nPORT=4173\n');
+  const hardened = [];
+  const harden = (filepath) => {
+    hardened.push([path.basename(filepath), readFileSync(filepath, 'utf8')]);
+    return true;
+  };
+  assert.equal(runEnvInit({ root: box.root, argv: [], log: () => {}, harden }), 0);
+  assert.deepEqual(hardened, [[SECRETS_FILE, '']]);
+  assert.deepEqual(activeValues(box.read(SECRETS_FILE), 'OPENAI_API_KEY'), ['XXXYYY_FAKE']);
+
+  // A second key moves into the now existing file through the recovery copy.
+  box.write(SETTINGS_FILE, 'GEMINI_API_KEY=XXXYYY_FAKE2\nPORT=4173\n');
+  hardened.length = 0;
+  assert.equal(runEnvInit({ root: box.root, argv: [], log: () => {}, harden }), 0);
+  assert.deepEqual(hardened, [[`${SECRETS_FILE}.env-init-tmp`, '']]);
+  assert.deepEqual(activeValues(box.read(SECRETS_FILE), 'GEMINI_API_KEY'), ['XXXYYY_FAKE2']);
+});
+
+test('init writes nothing when the keys file cannot be restricted', (t) => {
+  const box = sandbox(t);
+  const env = 'OPENAI_API_KEY=XXXYYY_FAKE\nPORT=4173\n';
+  box.write(SETTINGS_FILE, env);
+  const lines = [];
+  const code = runEnvInit({ root: box.root, argv: [], log: (line) => lines.push(String(line)), harden: () => false });
+  assert.notEqual(code, 0);
+  assert.equal(existsSync(box.at(SECRETS_FILE)), false);
+  assert.equal(box.read(SETTINGS_FILE), env);
+  assert.match(lines.join('\n'), /could not restrict/);
+  assert.doesNotMatch(lines.join('\n'), /XXXYYY_FAKE/);
+
+  // With an existing keys file, a failed restriction leaves both files as they were.
+  box.write(SECRETS_FILE, 'TOMTOM_API_KEY=XXXYYY_KEEP\n');
+  const code2 = runEnvInit({ root: box.root, argv: [], log: () => {}, harden: () => false });
+  assert.notEqual(code2, 0);
+  assert.equal(box.read(SECRETS_FILE), 'TOMTOM_API_KEY=XXXYYY_KEEP\n');
+  assert.equal(box.read(SETTINGS_FILE), env);
+  assert.deepEqual(readdirSync(box.root).filter((name) => name.endsWith('.env-init-tmp')), []);
+});
+
+// The real thing on Windows: a hardened file has its inherited permissions
+// removed, which an unhardened file never does, wherever it is created.
+test('on Windows, init leaves .env.local with no inherited or broad permissions', {
+  skip: process.platform !== 'win32',
+}, (t) => {
+  const box = sandbox(t);
+  assert.equal(box.run(), 0);
+  const icacls = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe');
+  const acl = execFileSync(icacls, [box.at(SECRETS_FILE)], { encoding: 'utf8' });
+  assert.doesNotMatch(acl, /\(I\)/, acl);
+  assert.doesNotMatch(acl, /Everyone|BUILTIN\\Users|Authenticated Users/i, acl);
 });
