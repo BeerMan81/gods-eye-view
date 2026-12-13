@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
 import {
   applyPinokioEnvironment,
+  restrictPinokioEnvironment,
   readPinokioEnvironment,
 } from '../../scripts/pinokio-environment.mjs';
 import { SECRET_ENV_NAMES } from '../secretEnv.mjs';
@@ -273,4 +274,35 @@ test('the template lists every secret name, commented, inside SECTION 1', () => 
   }
   const secretLine = new RegExp(`^#?\\s*(${SECRET_ENV_NAMES.join('|')})=`, 'm');
   assert.doesNotMatch(source.slice(settings), secretLine, 'no secret name under SETTINGS');
+});
+
+// Pinokio's install copies the tracked template, so the keys file starts with
+// ordinary permissions, and keys typed into it by hand stay that way. Install
+// and Start restrict it to the user (Provider Settings' hardener: an owner-only
+// ACL on Windows) every time, and only warn if that fails.
+test('Pinokio install and start restrict the keys file to the user', () => {
+  for (const file of ['scripts/pinokio-install.mjs', 'scripts/pinokio-start.mjs']) {
+    const source = readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+    assert.match(source, /applyPinokioEnvironment\(\);\n\s*restrictPinokioEnvironment\(\);/, file);
+  }
+  const root = mkdtempSync(path.join(tmpdir(), 'gev-pinokio-env-restrict-'));
+  try {
+    const filepath = path.join(root, 'ENVIRONMENT');
+    writeFileSync(filepath, 'OPENAI_API_KEY=typed-by-hand\n', { mode: 0o644 });
+    const seen = [];
+    const warnings = [];
+    assert.equal(restrictPinokioEnvironment({ filepath, harden: (file) => (seen.push(file), false), warn: (line) => warnings.push(line) }), false);
+    assert.deepEqual(seen, [filepath]);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /could not restrict pinokio\/ENVIRONMENT/);
+    assert.doesNotMatch(warnings[0], /typed-by-hand/);
+    if (process.platform !== 'win32') {
+      chmodSync(filepath, 0o644);
+      assert.equal(restrictPinokioEnvironment({ filepath, warn: (line) => warnings.push(line) }), true);
+      assert.equal(statSync(filepath).mode & 0o777, 0o600);
+      assert.equal(warnings.length, 1);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

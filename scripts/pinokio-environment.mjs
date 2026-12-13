@@ -2,6 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { hardenCredentialFile } from '../server/standalone/key-setup-hardening.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_ENVIRONMENT_FILE = path.join(ROOT, 'pinokio', 'ENVIRONMENT');
@@ -149,4 +150,21 @@ export function applyPinokioEnvironment({
   // enter the child even if the host's global Pinokio environment defines it.
   environment.PINOKIO_SHARE_PASSCODE = '';
   return configured;
+}
+
+/**
+ * Restrict pinokio/ENVIRONMENT to the user, with the hardener Provider Settings
+ * uses (an owner-only ACL on Windows, 0600 elsewhere). Pinokio's install copies
+ * the tracked template, so the file starts with ordinary permissions and keys
+ * typed into it by hand would stay readable to other accounts. Install and
+ * Start call this every time; a failure only warns, it never stops the app.
+ */
+export function restrictPinokioEnvironment({
+  filepath = DEFAULT_ENVIRONMENT_FILE,
+  harden = hardenCredentialFile,
+  warn = console.warn,
+} = {}) {
+  if (harden(filepath)) return true;
+  warn('[Pinokio] could not restrict pinokio/ENVIRONMENT to your account; keys in it may be readable by other accounts on this computer.');
+  return false;
 }
