@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { makeFixtureRoot } from './fixtureRoot.mjs';
 import { readDotenvValue } from '../../scripts/read-dotenv-value.mjs';
 import { KEY_SETUP_KEYS, knownKeySetupEnvVars } from '../keySetupCore.mjs';
+import { CREDENTIALS } from '../../scripts/setup-doctor.mjs';
 
 test('dotenv reader preserves values without executing shell metacharacters', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gev-dotenv-'));
@@ -378,4 +379,53 @@ bashTest('Provider Settings, started by dev-fresh, tells shell-exported keys fro
   assert.deepEqual(missing(emptyExport.filled), [], 'exported empty in the shell, value in .env.local');
   assert.deepEqual(covered(emptyExport.keys), shown);
   assert.deepEqual(entriesNot(emptyExport.keys, 'file'), [], 'exported empty in the shell, value in .env.local');
+});
+
+// The setup doctor reports a key as configured from the macOS Keychain and then
+// sends you to dev-fresh.sh, so every Keychain entry it accepts must be one the
+// launcher reads. Launch k answers only the k-th entry of every key, so the
+// launcher has to try each name in turn to find it.
+bashTest('dev-fresh reads every Keychain entry the setup doctor accepts', async () => {
+  const withKeychain = CREDENTIALS.filter((spec) => spec.keychain.length > 0);
+  const rounds = Math.max(...withKeychain.map((spec) => spec.keychain.length));
+  const missed = [];
+  for (let k = 0; k < rounds; k += 1) {
+    const answered = withKeychain.filter((spec) => spec.keychain[k]);
+    const root = await makeLauncherRoot('dev-fresh.sh');
+    try {
+      await fs.writeFile(path.join(root, 'bin', 'security'), `#!/bin/sh
+service=; account=
+while [ $# -gt 0 ]; do
+  case "$1" in -s) service="$2"; shift ;; -a) account="$2"; shift ;; esac
+  shift
+done
+case ",$LAUNCH_TEST_KEYCHAIN_ANSWERS," in
+  *",$service/$account,"*) printf 'keychain-%s-%s' "$service" "$account" ;;
+  *) exit 44 ;;
+esac
+`, { mode: 0o755 });
+      await fs.writeFile(path.join(root, 'bin', 'npm'), `#!/usr/bin/env node
+require('node:fs').writeFileSync(process.env.LAUNCH_TEST_CAPTURE, JSON.stringify(process.env));
+`, { mode: 0o755 });
+      const capture = path.join(root, 'capture.json');
+      await promisify(execFile)('bash', [path.join(root, 'scripts', 'dev-fresh.sh')], {
+        cwd: os.tmpdir(),
+        env: {
+          PATH: `${path.join(root, 'bin')}${path.delimiter}${process.env.PATH}`,
+          LAUNCH_TEST_CAPTURE: capture,
+          LAUNCH_TEST_KEYCHAIN_ANSWERS: answered.map((spec) => spec.keychain[k].join('/')).join(','),
+          OPENSKY_AUTH_MODE: 'oauth',
+        },
+        timeout: 30_000,
+      });
+      const env = JSON.parse(await fs.readFile(capture, 'utf8'));
+      for (const spec of answered) {
+        const [service, account] = spec.keychain[k];
+        if (env[spec.name] !== `keychain-${service}-${account}`) missed.push(`${spec.name} from ${service}/${account}`);
+      }
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }
+  assert.deepEqual(missed, [], 'Keychain entries the doctor accepts but dev-fresh.sh does not read');
 });
