@@ -11,4 +11,7 @@
   `.env` now keep the latest nonblank value active after migration, preserving
   the earlier value as a comment. Under `dev-fresh.sh`, Provider Settings now
   also shows Gemini, Mapillary, Liveuamap and World News API keys exported in
-  the shell as managed outside the panel.
+  the shell as managed outside the panel, and an empty export in the shell no
+  longer hides a key set in `.env.local`. Under Pinokio, the app's
+  `ENVIRONMENT` file now decides those four keys as it does the others, and
+  the setup doctor reports Gemini, OpenAQ, Liveuamap and World News API keys.
