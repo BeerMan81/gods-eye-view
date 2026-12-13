@@ -285,8 +285,9 @@ bashTest('dev-fresh records every Provider Settings key exported by the shell', 
 // the real standalone config (key-setup.js records the launcher and the boot
 // environment on import, before any dotenv file is applied), applies the
 // dotenv files with the real applyEnvFiles, and asks the real Provider
-// Settings endpoint for its status. Returns each entry's `managed` value.
-async function providerStatusUnderDevFresh({ exported, dotenvLocal }) {
+// Settings endpoint for its status. Returns the status rows and which of
+// `names` are non-empty in the server's environment after the dotenv files.
+async function providerStatusUnderDevFresh({ exported, dotenvLocal, names }) {
   const root = await makeLauncherRoot('dev-fresh.sh');
   try {
     await fs.writeFile(path.join(root, '.env.local'), dotenvLocal);
@@ -300,6 +301,7 @@ const { pathToFileURL } = require('node:url');
   const { keySetupEndpoint } = await import(pathToFileURL(process.env.LAUNCH_TEST_KEY_SETUP).href);
   const { loadEnv } = await import('vite');
   config.applyEnvFiles(() => loadEnv('development', process.cwd(), ''));
+  const filled = process.env.LAUNCH_TEST_NAMES.split(',').filter((name) => (process.env[name] ?? '') !== '');
   const routes = new Map();
   keySetupEndpoint({ sourceRoot: process.cwd() }).configureServer({
     middlewares: { use: (route, handler) => routes.set(route, handler) },
@@ -315,7 +317,7 @@ const { pathToFileURL } = require('node:url');
     statusCode: 200,
     setHeader() {},
     end(body = '') {
-      writeFileSync(process.env.LAUNCH_TEST_CAPTURE, JSON.stringify({ status: this.statusCode, body: String(body) }));
+      writeFileSync(process.env.LAUNCH_TEST_CAPTURE, JSON.stringify({ status: this.statusCode, body: String(body), filled }));
       process.exit(0);
     },
   };
@@ -333,13 +335,14 @@ const { pathToFileURL } = require('node:url');
         LAUNCH_TEST_CAPTURE: capture,
         LAUNCH_TEST_CONFIG: fileURLToPath(new URL('../../server/standalone/vite.config.js', import.meta.url)),
         LAUNCH_TEST_KEY_SETUP: fileURLToPath(new URL('../../server/standalone/key-setup.js', import.meta.url)),
+        LAUNCH_TEST_NAMES: names.join(','),
         ...exported,
       },
       timeout: 60_000,
     });
-    const { status, body } = JSON.parse(await fs.readFile(capture, 'utf8'));
+    const { status, body, filled } = JSON.parse(await fs.readFile(capture, 'utf8'));
     assert.equal(status, 200, body);
-    return JSON.parse(body).keys;
+    return { keys: JSON.parse(body).keys, filled };
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -358,11 +361,21 @@ bashTest('Provider Settings, started by dev-fresh, tells shell-exported keys fro
   const entriesNot = (keys, managed) =>
     keys.filter((key) => key.managed !== managed).map((key) => `${key.id} (${key.envVars.join(', ')}): ${key.managed}`);
 
-  const exported = await providerStatusUnderDevFresh({ exported: values, dotenvLocal });
-  assert.deepEqual(covered(exported), shown);
-  assert.deepEqual(entriesNot(exported, 'external'), [], 'exported in the shell, same value in .env.local');
+  const missing = (filled) => offered.filter((name) => !filled.includes(name));
 
-  const fileOnly = await providerStatusUnderDevFresh({ exported: {}, dotenvLocal });
-  assert.deepEqual(covered(fileOnly), shown);
-  assert.deepEqual(entriesNot(fileOnly, 'file'), [], 'only in .env.local');
+  const exported = await providerStatusUnderDevFresh({ exported: values, dotenvLocal, names: offered });
+  assert.deepEqual(covered(exported.keys), shown);
+  assert.deepEqual(entriesNot(exported.keys, 'external'), [], 'exported in the shell, same value in .env.local');
+
+  const fileOnly = await providerStatusUnderDevFresh({ exported: {}, dotenvLocal, names: offered });
+  assert.deepEqual(covered(fileOnly.keys), shown);
+  assert.deepEqual(entriesNot(fileOnly.keys, 'file'), [], 'only in .env.local');
+
+  // An empty export in the shell must not hide the .env.local value, for
+  // hidden entries too (they have no row, so check the server's environment).
+  const blank = Object.fromEntries(offered.map((name) => [name, '']));
+  const emptyExport = await providerStatusUnderDevFresh({ exported: blank, dotenvLocal, names: offered });
+  assert.deepEqual(missing(emptyExport.filled), [], 'exported empty in the shell, value in .env.local');
+  assert.deepEqual(covered(emptyExport.keys), shown);
+  assert.deepEqual(entriesNot(emptyExport.keys, 'file'), [], 'exported empty in the shell, value in .env.local');
 });
