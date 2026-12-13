@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { makeFixtureRoot } from './fixtureRoot.mjs';
 import { readDotenvValue } from '../../scripts/read-dotenv-value.mjs';
-import { knownKeySetupEnvVars } from '../keySetupCore.mjs';
+import { KEY_SETUP_KEYS, knownKeySetupEnvVars } from '../keySetupCore.mjs';
 
 test('dotenv reader preserves values without executing shell metacharacters', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gev-dotenv-'));
@@ -103,10 +103,10 @@ test('dev-fresh passes names-only boot provenance before resolving file fallback
 
 const bashTest = process.platform === 'win32' ? test.skip : test;
 
-// Run a launcher end to end in a throwaway root, stubbing only the programs
-// outside the repo: Keychain answers every lookup and logs it, and `npm`
-// records the environment the dev server would have started with.
-async function launchWithRetiredCredentialsStored(script, mode) {
+// A throwaway root a launcher can start from: the script, the dotenv reader,
+// the CCTV files dev-fresh refuses to start without, Vite, and stubs for
+// `pkill` and `lsof`. The caller adds `security` and `npm`.
+async function makeLauncherRoot(script) {
   const root = await makeFixtureRoot('gev-launch-');
   try {
     await fs.mkdir(path.join(root, 'bin'));
@@ -114,7 +114,6 @@ async function launchWithRetiredCredentialsStored(script, mode) {
     for (const name of [script, 'read-dotenv-value.mjs']) {
       await fs.copyFile(new URL(`../../scripts/${name}`, import.meta.url), path.join(root, 'scripts', name));
     }
-    // dev-fresh refuses to start unless the CCTV layer is present and wired.
     for (const [from, to] of [
       ['../data/cctv.js', 'src/data/cctv.js'],
       ['../standalone/catalog.js', 'src/standalone/catalog.js'],
@@ -125,15 +124,28 @@ async function launchWithRetiredCredentialsStored(script, mode) {
     }
     await fs.mkdir(path.join(root, 'node_modules'));
     await fs.symlink(fileURLToPath(new URL('.', import.meta.resolve('vite/package.json'))), path.join(root, 'node_modules', 'vite'), 'dir');
+    for (const command of ['pkill', 'lsof']) {
+      await fs.writeFile(path.join(root, 'bin', command), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    }
+    return root;
+  } catch (error) {
+    await fs.rm(root, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+// Run a launcher end to end in a throwaway root, stubbing only the programs
+// outside the repo: Keychain answers every lookup and logs it, and `npm`
+// records the environment the dev server would have started with.
+async function launchWithRetiredCredentialsStored(script, mode) {
+  const root = await makeLauncherRoot(script);
+  try {
     await fs.writeFile(path.join(root, '.env'), 'OPENSKY_USERNAME=retired-user-from-dotenv\n');
     await fs.writeFile(path.join(root, '.env.local'), [
       'OPENSKY_PASSWORD=retired-password-from-dotenv',
       'OPENSKY_CLIENT_ID=client-id-from-dotenv',
       '',
     ].join('\n'));
-    for (const command of ['pkill', 'lsof']) {
-      await fs.writeFile(path.join(root, 'bin', command), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-    }
     await fs.writeFile(path.join(root, 'bin', 'security'), `#!/bin/sh
 service=; account=
 while [ $# -gt 0 ]; do
@@ -266,4 +278,91 @@ bashTest('dev-fresh records every Provider Settings key exported by the shell', 
     'Provider Settings keys that dev-fresh.sh does not record when the shell exports them',
   );
   assert.deepEqual([...recorded].sort(), [...offered].sort());
+});
+
+// Start dev-fresh.sh with `exported` in its parent shell and `dotenvLocal` in
+// .env.local, then answer as the dev server would. `npm` is a stub that loads
+// the real standalone config (key-setup.js records the launcher and the boot
+// environment on import, before any dotenv file is applied), applies the
+// dotenv files with the real applyEnvFiles, and asks the real Provider
+// Settings endpoint for its status. Returns each entry's `managed` value.
+async function providerStatusUnderDevFresh({ exported, dotenvLocal }) {
+  const root = await makeLauncherRoot('dev-fresh.sh');
+  try {
+    await fs.writeFile(path.join(root, '.env.local'), dotenvLocal);
+    await fs.writeFile(path.join(root, 'bin', 'security'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    await fs.writeFile(path.join(root, 'bin', 'npm'), `#!/usr/bin/env node
+const { writeFileSync } = require('node:fs');
+const { Readable } = require('node:stream');
+const { pathToFileURL } = require('node:url');
+(async () => {
+  const config = await import(pathToFileURL(process.env.LAUNCH_TEST_CONFIG).href);
+  const { keySetupEndpoint } = await import(pathToFileURL(process.env.LAUNCH_TEST_KEY_SETUP).href);
+  const { loadEnv } = await import('vite');
+  config.applyEnvFiles(() => loadEnv('development', process.cwd(), ''));
+  const routes = new Map();
+  keySetupEndpoint({ sourceRoot: process.cwd() }).configureServer({
+    middlewares: { use: (route, handler) => routes.set(route, handler) },
+    restart: async () => {},
+  });
+  const req = Object.assign(Readable.from([]), {
+    method: 'GET',
+    url: '/',
+    headers: { host: 'localhost:4173', origin: 'http://localhost:4173', 'content-type': 'application/json' },
+    socket: { remoteAddress: '127.0.0.1' },
+  });
+  const res = {
+    statusCode: 200,
+    setHeader() {},
+    end(body = '') {
+      writeFileSync(process.env.LAUNCH_TEST_CAPTURE, JSON.stringify({ status: this.statusCode, body: String(body) }));
+      process.exit(0);
+    },
+  };
+  await routes.get('/api/setup/status')(req, res);
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+`, { mode: 0o755 });
+    const capture = path.join(root, 'capture.json');
+    await promisify(execFile)('bash', [path.join(root, 'scripts', 'dev-fresh.sh')], {
+      cwd: os.tmpdir(),
+      env: {
+        PATH: `${path.join(root, 'bin')}${path.delimiter}${process.env.PATH}`,
+        LAUNCH_TEST_CAPTURE: capture,
+        LAUNCH_TEST_CONFIG: fileURLToPath(new URL('../../server/standalone/vite.config.js', import.meta.url)),
+        LAUNCH_TEST_KEY_SETUP: fileURLToPath(new URL('../../server/standalone/key-setup.js', import.meta.url)),
+        ...exported,
+      },
+      timeout: 60_000,
+    });
+    const { status, body } = JSON.parse(await fs.readFile(capture, 'utf8'));
+    assert.equal(status, 200, body);
+    return JSON.parse(body).keys;
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+
+// The case from review: under dev-fresh, a key exported in the shell with the
+// same value in .env.local must show as external (read-only), and a key that
+// is only in .env.local as the panel's own. Every row the panel shows (hidden
+// entries have no row and cannot be saved from it).
+bashTest('Provider Settings, started by dev-fresh, tells shell-exported keys from .env.local ones', async () => {
+  const offered = [...knownKeySetupEnvVars()];
+  const values = Object.fromEntries(offered.map((name) => [name, `fixture-${name.toLowerCase()}`]));
+  const dotenvLocal = offered.map((name) => `${name}=${values[name]}\n`).join('');
+  const shown = KEY_SETUP_KEYS.filter((entry) => !entry.hidden).flatMap((entry) => entry.envVars).sort();
+  const covered = (keys) => keys.flatMap((key) => key.envVars).sort();
+  const entriesNot = (keys, managed) =>
+    keys.filter((key) => key.managed !== managed).map((key) => `${key.id} (${key.envVars.join(', ')}): ${key.managed}`);
+
+  const exported = await providerStatusUnderDevFresh({ exported: values, dotenvLocal });
+  assert.deepEqual(covered(exported), shown);
+  assert.deepEqual(entriesNot(exported, 'external'), [], 'exported in the shell, same value in .env.local');
+
+  const fileOnly = await providerStatusUnderDevFresh({ exported: {}, dotenvLocal });
+  assert.deepEqual(covered(fileOnly), shown);
+  assert.deepEqual(entriesNot(fileOnly, 'file'), [], 'only in .env.local');
 });
